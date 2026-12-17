@@ -1,0 +1,4 @@
+node_modules/
+uploads-local/
+web/
+user-data.sh
