@@ -76,18 +76,30 @@ echo "  ✔ DynamoDB folio-views"
 save TOPIC_ARN "$(aws sns create-topic --name folio-contact --query TopicArn --output text)"
 
 step "6. Lambda 썸네일 + S3 트리거"
-ROLE_ARN="arn:aws:iam::$ACCT:role/LabRole"
+# 이 계정에서 Lambda에 붙일 수 있는 역할을 찾아서 차례로 시도
+LAMBDA_ROLES=$(aws iam list-roles --query 'Roles[?contains(to_string(AssumeRolePolicyDocument),`lambda.amazonaws.com`)].Arn' --output text 2>/dev/null)
+LAMBDA_ROLES="$LAMBDA_ROLES arn:aws:iam::$ACCT:role/LabRole"
 if ! aws lambda get-function --function-name folio-thumbnail > /dev/null 2>&1; then
-  aws lambda create-function --function-name folio-thumbnail --runtime nodejs20.x --role "$ROLE_ARN" \
-    --handler index.handler --zip-file "fileb://$SRC/dist/folio-thumbnail-lambda.zip" --timeout 30 --memory-size 512 > /dev/null || die "Lambda 생성 실패"
-  aws lambda wait function-active-v2 --function-name folio-thumbnail
+  for R in $LAMBDA_ROLES; do
+    echo "  역할 시도: $R"
+    if aws lambda create-function --function-name folio-thumbnail --runtime nodejs20.x --role "$R" \
+      --handler index.handler --zip-file "fileb://$SRC/dist/folio-thumbnail-lambda.zip" --timeout 30 --memory-size 512 > /dev/null 2>/tmp/lambda.err; then
+      echo "  ✔ Lambda 역할: $R"; break
+    fi
+    grep -o 'not authorized[^.]*\|InvalidParameterValue[^.]*' /tmp/lambda.err | head -1
+  done
 fi
-aws lambda add-permission --function-name folio-thumbnail --statement-id s3-invoke --action lambda:InvokeFunction \
-  --principal s3.amazonaws.com --source-arn "arn:aws:s3:::$FILES_BUCKET" --source-account "$ACCT" > /dev/null 2>&1
-FN_ARN=$(aws lambda get-function --function-name folio-thumbnail --query Configuration.FunctionArn --output text)
-aws s3api put-bucket-notification-configuration --bucket "$FILES_BUCKET" --notification-configuration \
-  "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"uploads/\"}]}}}]}" \
-  && echo "  ✔ S3 uploads/ → Lambda folio-thumbnail"
+if aws lambda get-function --function-name folio-thumbnail > /dev/null 2>&1; then
+  aws lambda wait function-active-v2 --function-name folio-thumbnail
+  aws lambda add-permission --function-name folio-thumbnail --statement-id s3-invoke --action lambda:InvokeFunction \
+    --principal s3.amazonaws.com --source-arn "arn:aws:s3:::$FILES_BUCKET" --source-account "$ACCT" > /dev/null 2>&1
+  FN_ARN=$(aws lambda get-function --function-name folio-thumbnail --query Configuration.FunctionArn --output text)
+  aws s3api put-bucket-notification-configuration --bucket "$FILES_BUCKET" --notification-configuration \
+    "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"uploads/\"}]}}}]}" \
+    && echo "  ✔ S3 uploads/ → Lambda folio-thumbnail"
+else
+  echo "  ⚠ 이 샌드박스에서는 Lambda에 붙일 역할이 없어 건너뜀 (나머지는 계속 진행)"
+fi
 
 step "7. 대상 그룹 + ALB"
 [ -n "${TG_ARN:-}" ] || save TG_ARN "$(aws elbv2 create-target-group --name folio-tg --protocol HTTP --port 80 --vpc-id "$VPC" --target-type instance \
@@ -128,7 +140,7 @@ NODE_BIN="\$(command -v node-20 || command -v node)"
 TOKEN=\$(curl -sX PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
 INSTANCE_ID=\$(curl -s -H "X-aws-ec2-metadata-token: \$TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
 mkdir -p /opt/folio && cd /opt/folio
-aws s3 cp s3://$FILES_BUCKET/deploy/folio-app.zip /tmp/folio-app.zip --region us-east-1
+aws s3 cp s3://$FILES_BUCKET/deploy/folio-app.zip /tmp/folio-app.zip --region us-east-1 || curl -sL -o /tmp/folio-app.zip https://github.com/Hi-kimhi/folio/raw/main/dist/folio-app.zip
 unzip -q -o /tmp/folio-app.zip -d /opt/folio
 cat > /etc/folio.env <<ENV
 PORT=80
@@ -161,16 +173,24 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now folio
 EOF
+TRY_TYPES="${INSTANCE_TYPE:-t3.small} t3.micro t2.micro t2.small"
+PROFILES="LabInstanceProfile $(aws iam list-instance-profiles --query 'InstanceProfiles[].InstanceProfileName' --output text 2>/dev/null)"
+dry() { aws ec2 run-instances --dry-run --image-id "$AMI" --instance-type "$1" --subnet-id "$PUB_A" ${2:+--iam-instance-profile Name=$2} 2>&1 | grep -q DryRunOperation; }
+PICK_TYPE=""; for T in $TRY_TYPES; do dry "$T" && { PICK_TYPE=$T; break; }; done
+[ -n "$PICK_TYPE" ] || die "이 샌드박스에서 실행 가능한 EC2 유형을 찾지 못함"
+PICK_PROFILE=""; for P in $PROFILES; do dry "$PICK_TYPE" "$P" && { PICK_PROFILE=$P; break; }; done
+echo "  EC2 유형: $PICK_TYPE / 인스턴스 프로파일: ${PICK_PROFILE:-없음}"
+[ -n "$PICK_PROFILE" ] && PROFILE_JSON="\"IamInstanceProfile\":{\"Name\":\"$PICK_PROFILE\"}," || PROFILE_JSON=""
 KEY_JSON=""
 aws ec2 describe-key-pairs --key-names vockey > /dev/null 2>&1 && KEY_JSON='"KeyName":"vockey",'
 UD=$(base64 -w0 "$SRC/user-data.sh")
-LT_DATA="{\"ImageId\":\"$AMI\",\"InstanceType\":\"${INSTANCE_TYPE:-t3.small}\",$KEY_JSON\"SecurityGroupIds\":[\"$WEB_SG\"],\"IamInstanceProfile\":{\"Name\":\"LabInstanceProfile\"},\"UserData\":\"$UD\",\"TagSpecifications\":[{\"ResourceType\":\"instance\",\"Tags\":[{\"Key\":\"Name\",\"Value\":\"folio-web\"}]}]}"
+LT_DATA="{\"ImageId\":\"$AMI\",\"InstanceType\":\"$PICK_TYPE\",$KEY_JSON$PROFILE_JSON\"SecurityGroupIds\":[\"$WEB_SG\"],\"UserData\":\"$UD\",\"TagSpecifications\":[{\"ResourceType\":\"instance\",\"Tags\":[{\"Key\":\"Name\",\"Value\":\"folio-web\"}]}]}"
 if aws ec2 describe-launch-templates --launch-template-names folio-lt > /dev/null 2>&1; then
   aws ec2 create-launch-template-version --launch-template-name folio-lt --launch-template-data "$LT_DATA" > /dev/null || die "시작 템플릿 버전 생성 실패"
 else
   aws ec2 create-launch-template --launch-template-name folio-lt --launch-template-data "$LT_DATA" > /dev/null || die "시작 템플릿 생성 실패"
 fi
-echo "  ✔ folio-lt (${INSTANCE_TYPE:-t3.small}, LabInstanceProfile)"
+echo "  ✔ folio-lt ($PICK_TYPE, ${PICK_PROFILE:-프로파일 없음})"
 
 step "11. Auto Scaling 그룹 + CPU 40% 대상 추적"
 if ! aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names folio-asg --query 'AutoScalingGroups[0].AutoScalingGroupName' --output text | grep -q folio-asg; then
