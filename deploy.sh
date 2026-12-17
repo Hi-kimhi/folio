@@ -175,7 +175,7 @@ systemctl enable --now folio
 EOF
 TRY_TYPES="${INSTANCE_TYPE:-t3.small} t3.micro t2.micro t2.small"
 PROFILES="LabInstanceProfile $(aws iam list-instance-profiles --query 'InstanceProfiles[].InstanceProfileName' --output text 2>/dev/null)"
-dry() { aws ec2 run-instances --dry-run --image-id "$AMI" --instance-type "$1" --subnet-id "$PUB_A" ${2:+--iam-instance-profile Name=$2} 2>&1 | grep -q DryRunOperation; }
+dry() { local out; out=$(aws ec2 run-instances --dry-run --image-id "$AMI" --instance-type "$1" --subnet-id "$PUB_A" ${2:+--iam-instance-profile Name=$2} 2>&1); [[ "$out" == *DryRunOperation* ]]; }
 PICK_TYPE=""; for T in $TRY_TYPES; do dry "$T" && { PICK_TYPE=$T; break; }; done
 [ -n "$PICK_TYPE" ] || die "이 샌드박스에서 실행 가능한 EC2 유형을 찾지 못함"
 PICK_PROFILE=""; for P in $PROFILES; do dry "$PICK_TYPE" "$P" && { PICK_PROFILE=$P; break; }; done
