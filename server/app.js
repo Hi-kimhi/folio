@@ -9,6 +9,7 @@ import multer from "multer";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool, initDb } from "./db.js";
+import { seedDemo } from "./seed.js";
 import {
   awsStatus, putFile, deleteFile, fileUrl, thumbKey, localDir,
   recordView, viewStats, subscribeOwner, notifyOwner,
@@ -53,7 +54,7 @@ const isUsername = (s) => /^[a-z0-9_]{3,20}$/.test(s || "");
 async function projectView(p) {
   const isImage = (p.file_type || "").startsWith("image/");
   return {
-    id: p.id, title: p.title, description: p.description, tech: p.tech, period: p.period,
+    id: p.id, title: p.title, description: p.description, tech: p.tech, period: p.period, kind: p.kind || "개인",
     fileType: p.file_type, createdAt: p.created_at,
     fileUrl: await fileUrl(p.file_key),
     thumbUrl: isImage ? await fileUrl(thumbKey(p.file_key)) : null,
@@ -126,6 +127,7 @@ app.put("/api/me", auth, wrap(async (req, res) => {
 
 app.post("/api/projects", auth, upload.single("file"), wrap(async (req, res) => {
   const { title, description, tech, period } = req.body || {};
+  const kind = req.body?.kind === "팀" ? "팀" : "개인";
   if (!title) return res.status(400).json({ message: "작품 제목을 입력해 주세요" });
   let key = null, type = null;
   if (req.file) {
@@ -135,8 +137,8 @@ app.post("/api/projects", auth, upload.single("file"), wrap(async (req, res) => 
     await putFile(key, req.file.buffer, type);   // S3에 올리면 Lambda가 썸네일을 만든다
   }
   const [r] = await pool.query(
-    "INSERT INTO projects (user_id, title, description, tech, period, file_key, file_type) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [req.user.id, title.slice(0, 160), description || "", (tech || "").slice(0, 255), (period || "").slice(0, 80), key, type]
+    "INSERT INTO projects (user_id, title, description, tech, period, file_key, file_type, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [req.user.id, title.slice(0, 160), description || "", (tech || "").slice(0, 255), (period || "").slice(0, 80), key, type, kind]
   );
   res.json({ id: r.insertId });
 }));
@@ -215,7 +217,7 @@ app.use((err, _req, res, _next) => {
 async function start() {
   // RDS가 아직 준비 중일 수 있어서 몇 번 다시 시도
   for (let i = 1; ; i++) {
-    try { await initDb(); break; } catch (e) {
+    try { await initDb(); await seedDemo().catch((e) => console.error("예시 데이터 실패:", e.message)); break; } catch (e) {
       console.error(`DB 연결 실패 (${i}회):`, e.message);
       if (i >= 30) process.exit(1);
       await new Promise((r) => setTimeout(r, 5000));

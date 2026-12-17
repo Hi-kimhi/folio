@@ -38,6 +38,10 @@ function renderNav() {
 
 function initial(name) { return esc((name || "?").trim().charAt(0).toUpperCase()); }
 
+function kindTag(kind) {
+  return kind === "팀" ? `<span class="tag kind team">팀 프로젝트</span>` : `<span class="tag kind">개인 프로젝트</span>`;
+}
+
 function projectCard(p, username) {
   const media = p.thumbUrl
     ? `<img src="${esc(p.thumbUrl)}" data-full="${esc(p.fileUrl)}" alt="" loading="lazy" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.src=this.dataset.full}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'ph',textContent:'IMAGE'}))}">`
@@ -47,7 +51,7 @@ function projectCard(p, username) {
     <div class="thumb">${media}</div>
     <div class="body"><h3>${esc(p.title)}</h3>
       <div class="muted" style="font-size:13px">${esc(p.period)}</div>
-      <div class="tags">${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+      <div class="tags">${kindTag(p.kind)}${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
     </div></a>`;
 }
 
@@ -111,6 +115,7 @@ async function pageDashboard() {
         <h2>새 작품 올리기</h2>
         <form class="form wide panel" id="pf">
           <label>제목<input name="title" required></label>
+          <label>구분<select name="kind"><option value="개인">개인 프로젝트</option><option value="팀">팀 프로젝트</option></select></label>
           <div class="row"><label>기간<input name="period" placeholder="2026.09 – 2026.12"></label>
           <label>사용 기술 (쉼표로 구분)<input name="tech" placeholder="React, AWS, MySQL"></label></div>
           <label>설명<textarea name="description"></textarea></label>
@@ -208,7 +213,7 @@ async function pageUser(username, projectId) {
         <div>${media || `<div class="panel muted">첨부 파일이 없어요</div>`}</div>
         <div>
           <h1>${esc(p.title)}</h1><div class="muted">${esc(p.period)}</div>
-          <div class="tags">${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+          <div class="tags">${kindTag(p.kind)}${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
           <p style="white-space:pre-wrap">${esc(p.description)}</p>
           <h2>이 작품에 대해 연락하기</h2>${contactForm(username, p.id)}
         </div>

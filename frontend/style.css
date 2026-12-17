@@ -49,12 +49,14 @@ a.card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,.0
 .card .body h3 { margin: 0 0 4px; font-size: 16px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .tag { font-size: 12px; background: var(--accent-soft); color: var(--accent); padding: 2px 8px; border-radius: 999px; }
+.tag.kind { background: #ECEBE6; color: #3E3D39; font-weight: 600; }
+.tag.kind.team { background: #FDEFD9; color: #8A4B00; }
 
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
 .form { display: grid; gap: 12px; max-width: 420px; }
 .form.wide { max-width: none; }
 label { font-size: 13px; font-weight: 600; display: grid; gap: 5px; }
-input, textarea {
+input, textarea, select {
   font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
 }
 input:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }

@@ -50,9 +50,13 @@ export async function initDb() {
     period VARCHAR(80) DEFAULT '',
     file_key VARCHAR(255),
     file_type VARCHAR(100),
+    kind VARCHAR(10) DEFAULT '개인',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`);
+  // 예전 테이블에 kind(개인/팀) 컬럼이 없으면 추가
+  try { await pool.query("ALTER TABLE projects ADD COLUMN kind VARCHAR(10) DEFAULT '개인'"); }
+  catch (e) { if (e.code !== "ER_DUP_FIELDNAME") throw e; }
   await pool.query(`CREATE TABLE IF NOT EXISTS messages (
     id INT AUTO_INCREMENT PRIMARY KEY,
     owner_id INT NOT NULL,
