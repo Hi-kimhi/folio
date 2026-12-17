@@ -13,12 +13,19 @@ const BUCKET = process.env.S3_BUCKET || "";
 const VIEWS_TABLE = process.env.DDB_TABLE || "";
 const TOPIC_ARN = process.env.SNS_TOPIC_ARN || "";
 const LOCAL_DIR = path.resolve("uploads-local");
+// true면 SNS·DynamoDB를 직접 부르지 않고 S3 events/ 에 기록 → Lambda(folio-events)가 처리
+const VIA_S3 = process.env.EVENTS_VIA_S3 === "true" && !!BUCKET;
 
 const s3 = new S3Client({ region: REGION });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
 const sns = new SNSClient({ region: REGION });
 
-export const awsStatus = { s3: !!BUCKET, dynamodb: !!VIEWS_TABLE, sns: !!TOPIC_ARN };
+export const awsStatus = { s3: !!BUCKET, dynamodb: !!VIEWS_TABLE, sns: !!TOPIC_ARN, eventsViaS3: VIA_S3 };
+
+async function emit(type, data) {
+  const key = `events/${type}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+  await s3.send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: JSON.stringify(data), ContentType: "application/json" }));
+}
 
 /* ---------------- S3: 작품 파일 ---------------- */
 export async function putFile(key, buffer, contentType) {
@@ -66,12 +73,22 @@ export async function recordView(owner, projectId) {
     projectId: projectId ? String(projectId) : "profile",
     instanceId: process.env.INSTANCE_ID || "",
   };
+  if (VIA_S3) { await emit("view", item); return; }
   if (!VIEWS_TABLE) { memoryViews.push(item); return; }
   await ddb.send(new PutCommand({ TableName: VIEWS_TABLE, Item: item }));
 }
 
 // 최근 30일 방문 기록을 읽어 작품별로 센다
 export async function viewStats(owner) {
+  if (VIA_S3) {
+    try {
+      const obj = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: `stats/${owner}.json` }));
+      return JSON.parse(await obj.Body.transformToString());
+    } catch (e) {
+      if (e.name === "NoSuchKey") return { total: 0, byProject: {}, recent: [] };
+      throw e;
+    }
+  }
   const since = new Date(Date.now() - 30 * 864e5).toISOString();
   let items = [];
   if (!VIEWS_TABLE) {
@@ -99,6 +116,7 @@ export async function viewStats(owner) {
 /* ---------------- SNS: 연락 알림 메일 ---------------- */
 // 가입할 때 주인 이메일을 토픽에 구독시키고, 필터 정책으로 "자기 앞으로 온 메시지만" 받게 한다
 export async function subscribeOwner(email, username) {
+  if (VIA_S3) { await emit("signup", { email, username }); return; }
   if (!TOPIC_ARN) { console.log(`[SNS 대체] ${email} 구독 (owner=${username})`); return; }
   await sns.send(new SubscribeCommand({
     TopicArn: TOPIC_ARN,
@@ -109,6 +127,7 @@ export async function subscribeOwner(email, username) {
 }
 
 export async function notifyOwner(username, subject, text) {
+  if (VIA_S3) { await emit("contact", { owner: username, subject, text }); return; }
   if (!TOPIC_ARN) { console.log(`[SNS 대체] to=${username} | ${subject}\n${text}`); return; }
   await sns.send(new PublishCommand({
     TopicArn: TOPIC_ARN,

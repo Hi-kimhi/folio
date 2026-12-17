@@ -94,9 +94,22 @@ if aws lambda get-function --function-name folio-thumbnail > /dev/null 2>&1; the
   aws lambda add-permission --function-name folio-thumbnail --statement-id s3-invoke --action lambda:InvokeFunction \
     --principal s3.amazonaws.com --source-arn "arn:aws:s3:::$FILES_BUCKET" --source-account "$ACCT" > /dev/null 2>&1
   FN_ARN=$(aws lambda get-function --function-name folio-thumbnail --query Configuration.FunctionArn --output text)
+  FN_ROLE=$(aws lambda get-function --function-name folio-thumbnail --query Configuration.Role --output text)
+  echo "  Lambda 역할 권한: $(aws iam list-role-policies --role-name "${FN_ROLE##*/}" --query PolicyNames --output text 2>/dev/null)"
+  if ! aws lambda get-function --function-name folio-events > /dev/null 2>&1; then
+    aws lambda create-function --function-name folio-events --runtime nodejs20.x --role "$FN_ROLE" \
+      --handler index.handler --zip-file "fileb://$SRC/dist/folio-events-lambda.zip" --timeout 30 --memory-size 256 \
+      --environment "Variables={SNS_TOPIC_ARN=$TOPIC_ARN,DDB_TABLE=folio-views}" > /dev/null || die "folio-events 생성 실패"
+    aws lambda wait function-active-v2 --function-name folio-events
+  else
+    aws lambda update-function-code --function-name folio-events --zip-file "fileb://$SRC/dist/folio-events-lambda.zip" > /dev/null
+  fi
+  aws lambda add-permission --function-name folio-events --statement-id s3-invoke --action lambda:InvokeFunction \
+    --principal s3.amazonaws.com --source-arn "arn:aws:s3:::$FILES_BUCKET" --source-account "$ACCT" > /dev/null 2>&1
+  EV_ARN=$(aws lambda get-function --function-name folio-events --query Configuration.FunctionArn --output text)
   aws s3api put-bucket-notification-configuration --bucket "$FILES_BUCKET" --notification-configuration \
-    "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"uploads/\"}]}}}]}" \
-    && echo "  ✔ S3 uploads/ → Lambda folio-thumbnail"
+    "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"uploads/\"}]}}},{\"LambdaFunctionArn\":\"$EV_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"events/\"}]}}}]}" \
+    && echo "  ✔ S3 uploads/ → folio-thumbnail, events/ → folio-events"
 else
   echo "  ⚠ 이 샌드박스에서는 Lambda에 붙일 역할이 없어 건너뜀 (나머지는 계속 진행)"
 fi
@@ -154,6 +167,7 @@ S3_BUCKET=$FILES_BUCKET
 DDB_TABLE=folio-views
 SNS_TOPIC_ARN=$TOPIC_ARN
 JWT_SECRET=$JWT_SECRET
+EVENTS_VIA_S3=true
 ENV
 chmod 600 /etc/folio.env
 cat > /etc/systemd/system/folio.service <<UNIT
