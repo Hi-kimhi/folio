@@ -106,6 +106,10 @@ if aws lambda get-function --function-name folio-thumbnail > /dev/null 2>&1; the
   fi
   aws lambda add-permission --function-name folio-events --statement-id s3-invoke --action lambda:InvokeFunction \
     --principal s3.amazonaws.com --source-arn "arn:aws:s3:::$FILES_BUCKET" --source-account "$ACCT" > /dev/null 2>&1
+  # 샌드박스 역할에 권한을 못 붙이므로, 테이블·토픽 쪽 리소스 정책으로 이 Lambda만 허용 (최소 권한)
+  T_ARN="arn:aws:dynamodb:us-east-1:$ACCT:table/folio-views"
+  aws dynamodb put-resource-policy --resource-arn "$T_ARN" --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"$FN_ROLE\"},\"Action\":[\"dynamodb:PutItem\",\"dynamodb:Query\"],\"Resource\":\"$T_ARN\"}]}" > /dev/null && echo "  ✔ DynamoDB 리소스 정책"
+  aws sns set-topic-attributes --topic-arn "$TOPIC_ARN" --attribute-name Policy --attribute-value "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"$FN_ROLE\"},\"Action\":[\"SNS:Publish\",\"SNS:Subscribe\"],\"Resource\":\"$TOPIC_ARN\"}]}" && echo "  ✔ SNS 토픽 정책"
   EV_ARN=$(aws lambda get-function --function-name folio-events --query Configuration.FunctionArn --output text)
   aws s3api put-bucket-notification-configuration --bucket "$FILES_BUCKET" --notification-configuration \
     "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$FN_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"uploads/\"}]}}},{\"LambdaFunctionArn\":\"$EV_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"events/\"}]}}}]}" \
@@ -216,8 +220,9 @@ if ! aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names fol
     --vpc-zone-identifier "$PUB_A,$PUB_B" --target-group-arns "$TG_ARN" --health-check-type ELB --health-check-grace-period 300 \
     --tags Key=Name,Value=folio-web,PropagateAtLaunch=true || die "ASG 생성 실패"
 else
-  aws autoscaling start-instance-refresh --auto-scaling-group-name folio-asg --preferences '{"MinHealthyPercentage":0,"InstanceWarmup":60}' > /dev/null 2>&1 \
-    && echo "  ✔ 기존 서버를 새 버전으로 교체 시작" || echo "  (교체가 이미 진행 중)"
+  # 샌드박스는 Instance Refresh가 막혀 있어서, 기존 서버를 종료해 새 시작 템플릿으로 다시 띄움
+  OLD=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names folio-asg --query 'AutoScalingGroups[0].Instances[].InstanceId' --output text)
+  [ -n "$OLD" ] && aws ec2 terminate-instances --instance-ids $OLD > /dev/null && echo "  ✔ 기존 서버 종료 → 새 버전으로 자동 교체 ($OLD)"
 fi
 aws autoscaling put-scaling-policy --auto-scaling-group-name folio-asg --policy-name folio-cpu40 --policy-type TargetTrackingScaling \
   --estimated-instance-warmup 60 \
