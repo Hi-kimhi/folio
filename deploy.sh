@@ -132,7 +132,7 @@ AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 echo "  AMI: $AMI"
 cat > "$SRC/user-data.sh" <<EOF
 #!/bin/bash
-exec > /var/log/folio-userdata.log 2>&1
+exec > >(tee /var/log/folio-userdata.log > /dev/console) 2>&1
 set -x
 dnf install -y unzip
 dnf install -y nodejs20 || dnf install -y nodejs
@@ -167,6 +167,8 @@ WorkingDirectory=/opt/folio/server
 ExecStart=\$NODE_BIN app.js
 Restart=always
 RestartSec=3
+StandardOutput=journal+console
+StandardError=journal+console
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -179,6 +181,7 @@ dry() { local out; out=$(aws ec2 run-instances --dry-run --image-id "$AMI" --ins
 PICK_TYPE=""; for T in $TRY_TYPES; do dry "$T" && { PICK_TYPE=$T; break; }; done
 [ -n "$PICK_TYPE" ] || die "이 샌드박스에서 실행 가능한 EC2 유형을 찾지 못함"
 PICK_PROFILE=""; for P in $PROFILES; do dry "$PICK_TYPE" "$P" && { PICK_PROFILE=$P; break; }; done
+echo "  사용 가능한 프로파일 후보: $PROFILES"
 echo "  EC2 유형: $PICK_TYPE / 인스턴스 프로파일: ${PICK_PROFILE:-없음}"
 [ -n "$PICK_PROFILE" ] && PROFILE_JSON="\"IamInstanceProfile\":{\"Name\":\"$PICK_PROFILE\"}," || PROFILE_JSON=""
 KEY_JSON=""
@@ -198,6 +201,9 @@ if ! aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names fol
     --launch-template 'LaunchTemplateName=folio-lt,Version=$Latest' --min-size 2 --max-size 4 --desired-capacity 2 \
     --vpc-zone-identifier "$PUB_A,$PUB_B" --target-group-arns "$TG_ARN" --health-check-type ELB --health-check-grace-period 300 \
     --tags Key=Name,Value=folio-web,PropagateAtLaunch=true || die "ASG 생성 실패"
+else
+  aws autoscaling start-instance-refresh --auto-scaling-group-name folio-asg --preferences '{"MinHealthyPercentage":0,"InstanceWarmup":60}' > /dev/null 2>&1 \
+    && echo "  ✔ 기존 서버를 새 버전으로 교체 시작" || echo "  (교체가 이미 진행 중)"
 fi
 aws autoscaling put-scaling-policy --auto-scaling-group-name folio-asg --policy-name folio-cpu40 --policy-type TargetTrackingScaling \
   --estimated-instance-warmup 60 \

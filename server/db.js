@@ -1,7 +1,11 @@
 // RDS(MySQL) 연결과 테이블 자동 생성
 import mysql from "mysql2/promise";
 
+// RDS MySQL 8.4는 암호화 연결만 허용 → SSL 사용 (DB_SSL=false 로 끌 수 있음)
+const ssl = process.env.DB_SSL === "false" ? undefined : { rejectUnauthorized: false };
+
 export const pool = mysql.createPool({
+  ssl,
   host: process.env.DB_HOST || "127.0.0.1",
   port: Number(process.env.DB_PORT || 3306),
   user: process.env.DB_USER || "admin",
@@ -16,6 +20,7 @@ export const pool = mysql.createPool({
 export async function initDb() {
   const name = process.env.DB_NAME || "folio";
   const boot = await mysql.createConnection({
+    ssl,
     host: process.env.DB_HOST || "127.0.0.1",
     port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || "admin",
